@@ -61,6 +61,26 @@ async function safeFetch(pythonEndpoint: string, tauriCmd: string, tauriArgs: an
 
 type NativeRequestOptions = { retry?: boolean; maxAttempts?: number; timeoutMs?: number; kind?: RequestKind };
 
+/** 把原生层抛出的 JSON 错误字符串转成用户可读的中文提示，避免界面直接展示原始响应串。 */
+function toFeedDetailError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  const text = String(error || '').trim();
+  if (extractCaptchaParamsFromError(text)) {
+    return new Error('当前访问触发人机验证，请点击重试完成滑块验证');
+  }
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+        return new Error(parsed.message.trim());
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return new Error(text || '动态详情加载失败');
+}
+
 export interface FeedDetailRequestOptions {
   rid?: string;
   noticeId?: string;
@@ -598,10 +618,11 @@ export class CoolapkTauriAPI {
     }
 
     // 动态详情接口偶尔会被验证码拦截，改用网页版 XHR 返回的完整 JSON 兜底。
+    // 兜底仅尽力尝试一次，失败立即把可控错误抛给页面展示重试入口，避免多重超时叠加成假死。
     try {
       const webResponse: any = await invokeNative('fetch_external_page', {
         url: `https://www.coolapk.com/feed/${encodeURIComponent(feedId)}`,
-      }, { retry: true, kind: 'feed' });
+      }, { retry: false, timeoutMs: 15_000, kind: 'feed' });
       const detail = parseWebFeedDetail(webResponse?.data?.html);
       if (detail && getFeedDetailMessage(detail)) {
         return { code: 200, data: detail };
@@ -611,7 +632,7 @@ export class CoolapkTauriAPI {
     }
 
     if (primaryResponse) return primaryResponse;
-    throw primaryError instanceof Error ? primaryError : new Error(String(primaryError || '动态详情加载失败'));
+    throw toFeedDetailError(primaryError);
   }
 
   /** 后台索引和导出读取公开正文，不携带当前账号 Cookie；游客接口被验证码拦截时复用网页 XHR 兜底。 */
@@ -622,7 +643,7 @@ export class CoolapkTauriAPI {
       try {
         const webResponse: any = await invokeNative('fetch_external_page', {
           url: `https://www.coolapk.com/feed/${encodeURIComponent(feedId)}`,
-        }, { retry: true, kind: 'feed' });
+        }, { retry: false, timeoutMs: 15_000, kind: 'feed' });
         const detail = parseWebFeedDetail(webResponse?.data?.html);
         if (detail && getFeedDetailMessage(detail)) {
           return { code: 200, data: detail };

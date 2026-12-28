@@ -81,7 +81,13 @@ const detailVisible = inject(feedPageVisibleKey, ref(true));
 const detailReading = useMobileReadingNavigation(computed(() => officialMobileDetail.value && detailActive.value && detailVisible.value
   && settingsStore.settings.autoHideMobileNavigation && !appStore.isSearchOpen && !appStore.isPublishOpen && !appStore.activeImageViewer), '.feed-detail-page.is-official-mobile');
 provide(mobileDetailActionsHiddenKey, detailReading.hidden);
-onActivated(() => { detailActive.value = true; });
+onActivated(() => {
+  detailActive.value = true;
+  // 页面被 keep-alive 缓存期间若请求长期未完成，重新激活时自动恢复拉取，避免一直停在加载占位。
+  if (loading.value && !feedDetail.value && lastFetchStartedAt > 0 && Date.now() - lastFetchStartedAt > STALE_LOADING_MS) {
+    void fetchDetail();
+  }
+});
 onDeactivated(() => { detailActive.value = false; });
 // 注意：判据用 `mobileLayout`（纯布局）而不是 `officialMobileDetail`。
 // 后者是「布局 × officialMobileFeedDetail 开关」的合取 —— 用户关掉那个开关后，
@@ -143,12 +149,15 @@ const answerQuestionTitle = computed(() => String(
 // 与详情刷新并行；仅有通知摘要时仍等完整动态返回后才挂载卡片。
 const loading = ref(Boolean(feedId.value));
 const error = ref('');
+const STALE_LOADING_MS = 60_000;
 let requestVersion = 0;
+let lastFetchStartedAt = 0;
 
 async function fetchDetail() {
   if (!feedId.value) return;
   const requestedFeedId = feedId.value;
   const currentRequest = ++requestVersion;
+  lastFetchStartedAt = Date.now();
   loading.value = true;
   error.value = '';
   try {

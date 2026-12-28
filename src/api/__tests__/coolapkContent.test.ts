@@ -116,6 +116,67 @@ describe('CoolapkTauriAPI 内容新页接口封装', () => {
     expect(invoke).toHaveBeenLastCalledWith('fetch_external_page', { url: 'https://www.coolapk.com/feed/123' });
   });
 
+  it('详情取消验证码且网页兜底不可用时拒绝并抛出可读错误，不会一直挂起', async () => {
+    window.initNECaptcha = vi.fn((config) => {
+      config.onClose?.();
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'get_feed_detail') throw JSON.stringify({ code: 403, messageStatus: 'err_request_captcha_v2' });
+      return okResponse({ html: '<html><title>图文分享 - 酷安</title></html>' });
+    });
+
+    await expect(CoolapkTauriAPI.getFeedDetail('456')).rejects.toThrow('用户取消了人机验证');
+  });
+
+  it('非验证码的 JSON 拒绝响应在兜底失败后展示 message 文案而非原始 JSON', async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'get_feed_detail') throw JSON.stringify({ code: 403, message: '当前访问已被限制' });
+      return okResponse({ html: '' });
+    });
+
+    await expect(CoolapkTauriAPI.getFeedDetail('456')).rejects.toThrow('当前访问已被限制');
+    expect(window.initNECaptcha).toBeUndefined();
+  });
+
+  it('详情与评论同时触发相同 captchaId 时共用一次滑块验证', async () => {
+    let pendingVerify: ((err: any, data?: { validate?: string }) => void) | undefined;
+    window.initNECaptcha = vi.fn((config) => {
+      pendingVerify = config.onVerify;
+    });
+    const captchaPayload = JSON.stringify({
+      code: 403,
+      messageStatus: 'err_request_captcha_v2',
+      messageExtra: JSON.stringify({ captchaId: '5fc4c10eccd64d178982bc560da43a91', captchaField: '' }),
+    });
+    let detailAttempts = 0;
+    let replyAttempts = 0;
+    vi.mocked(invoke).mockImplementation(async (command, args: any) => {
+      if (command === 'get_feed_detail') {
+        detailAttempts += 1;
+        if (!args?.postToken) throw captchaPayload;
+        return okResponse({ message: '完整正文' });
+      }
+      if (command === 'get_feed_replies') {
+        replyAttempts += 1;
+        if (!args?.captchaToken) throw captchaPayload;
+        return okResponse([{ id: '1', message: '评论' }]);
+      }
+      return okResponse({});
+    });
+
+    const detailPromise = CoolapkTauriAPI.getFeedDetail('456');
+    const repliesPromise = CoolapkTauriAPI.getFeedReplies('456', 1, { listType: 'lastupdate_desc', fromFeedAuthor: 0 });
+    await vi.waitFor(() => expect(pendingVerify).toBeDefined());
+    expect(window.initNECaptcha).toHaveBeenCalledTimes(1);
+
+    pendingVerify!(null, { validate: 'shared-validate' });
+    const [detail, replies] = await Promise.all([detailPromise, repliesPromise]);
+    expect(detail).toEqual(okResponse({ message: '完整正文' }));
+    expect(replies).toEqual(okResponse([{ id: '1', message: '评论' }]));
+    expect(detailAttempts).toBe(2);
+    expect(replyAttempts).toBe(2);
+  });
+
   it('详情接口触发验证码后带令牌重试一次', async () => {
     (window as any).initNECaptcha = vi.fn((config) => {
       config.onVerify?.(null, { validate: 'validated' });
@@ -124,7 +185,7 @@ describe('CoolapkTauriAPI 内容新页接口封装', () => {
 
     await expect(CoolapkTauriAPI.getFeedDetail('456')).resolves.toEqual(okResponse({ message: '完整正文' }));
     expect(invoke).toHaveBeenNthCalledWith(1, 'get_feed_detail', { feedId: '456' });
-    expect(invoke).toHaveBeenNthCalledWith(2, 'get_feed_detail', { feedId: '456', postToken: 'NEC:414e5c9b:validated', postTokenField: '' });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'get_feed_detail', { feedId: '456', postToken: 'NEC:5fc4c10e:validated', postTokenField: '' });
   });
 
   it('详情请求携带官方 rid/noticeId/fromApi/trace 上下文并在验证码重试时保留', async () => {
@@ -145,7 +206,7 @@ describe('CoolapkTauriAPI 内容新页接口封装', () => {
     expect(invoke).toHaveBeenNthCalledWith(2, 'get_feed_detail', {
       feedId: '456',
       ...context,
-      postToken: 'NEC:414e5c9b:validated',
+      postToken: 'NEC:5fc4c10e:validated',
       postTokenField: '',
     });
   });
