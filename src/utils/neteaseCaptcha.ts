@@ -40,12 +40,13 @@ export const DEFAULT_COOLAPK_CAPTCHA_ID = '414e5c9b866a03db03f860a1a9101672';
  */
 export function extractCaptchaParamsFromResponse(data: any): { captchaId?: string; captchaField?: string } | null {
   if (!data) return null;
+  const normalizeCaptchaField = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   let extraStr = data.messageExtra || data.extra;
   if (!extraStr && typeof data === 'object') {
     if (data.captchaId) {
       return {
         captchaId: data.captchaId,
-        captchaField: data.captchaField || '_v2_post_token',
+        captchaField: normalizeCaptchaField(data.captchaField),
       };
     }
   }
@@ -55,7 +56,7 @@ export function extractCaptchaParamsFromResponse(data: any): { captchaId?: strin
       if (obj.captchaId) {
         return {
           captchaId: obj.captchaId,
-          captchaField: obj.captchaField || '_v2_post_token',
+          captchaField: normalizeCaptchaField(obj.captchaField),
         };
       }
     } catch (e) {
@@ -73,10 +74,10 @@ export function extractCaptchaParamsFromError(error: unknown): { captchaId: stri
   }
   if (!response || typeof response !== 'object') return null;
   const params = extractCaptchaParamsFromResponse(response);
-  if (params?.captchaId) return { captchaId: params.captchaId, captchaField: params.captchaField || '_v2_post_token' };
+  if (params?.captchaId) return { captchaId: params.captchaId, captchaField: params.captchaField || '' };
   const reason = [response.messageStatus, response.message, response.error].filter((value) => typeof value === 'string').join(' ');
   if (Number(response.code) === 403 && /(captcha|验证码)/i.test(reason)) {
-    return { captchaId: DEFAULT_COOLAPK_CAPTCHA_ID, captchaField: '_v2_post_token' };
+    return { captchaId: DEFAULT_COOLAPK_CAPTCHA_ID, captchaField: '' };
   }
   return null;
 }

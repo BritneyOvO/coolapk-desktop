@@ -23,8 +23,23 @@ describe('neteaseCaptcha', () => {
   });
 
   it('解析仅返回 403 的验证码响应，且不误判普通 403', () => {
-    expect(extractCaptchaParamsFromError(JSON.stringify({ code: 403, messageStatus: 'err_request_captcha_v2' }))).toEqual({ captchaId: DEFAULT_COOLAPK_CAPTCHA_ID, captchaField: '_v2_post_token' });
+    expect(extractCaptchaParamsFromError(JSON.stringify({ code: 403, messageStatus: 'err_request_captcha_v2' }))).toEqual({ captchaId: DEFAULT_COOLAPK_CAPTCHA_ID, captchaField: '' });
     expect(extractCaptchaParamsFromError(JSON.stringify({ code: 403, message: '无权访问' }))).toBeNull();
+  });
+
+  it('保留服务端下发的空 captchaField，避免误走 POST 表单注入', () => {
+    const response = {
+      code: 403,
+      messageStatus: 'err_request_captcha_v2',
+      messageExtra: JSON.stringify({
+        captchaId: 'captcha-id',
+        captchaField: '',
+      }),
+    };
+    expect(extractCaptchaParamsFromError(JSON.stringify(response))).toEqual({
+      captchaId: 'captcha-id',
+      captchaField: '',
+    });
   });
 
   it('loads the script tag into DOM', async () => {

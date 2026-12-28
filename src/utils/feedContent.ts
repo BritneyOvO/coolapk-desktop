@@ -60,7 +60,12 @@ export function parseWebFeedDetail(raw: unknown): any | null {
     const text = typeof raw === 'string' ? raw.trim() : raw;
     const parsed = typeof text === 'string' ? JSON.parse(text) : text;
     if (!parsed || typeof parsed !== 'object') return null;
-    const detail = (parsed as any).data ?? parsed;
+    const record = parsed as any;
+    // 网页版 XHR 响应通常包在 responseData.data，兼容旧的 data / 裸对象结构。
+    const detail = record.responseData?.data
+      ?? record.response_data?.data
+      ?? record.data
+      ?? parsed;
     return detail && typeof detail === 'object' ? detail : null;
   } catch {
     return null;

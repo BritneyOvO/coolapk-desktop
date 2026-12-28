@@ -33,6 +33,8 @@ describe('动态正文处理', () => {
   it('解析网页版动态详情兜底数据', () => {
     expect(parseWebFeedDetail(JSON.stringify({ data: { id: '123', message: '完整正文' } })))
       .toEqual({ id: '123', message: '完整正文' });
+    expect(parseWebFeedDetail(JSON.stringify({ responseData: { data: { id: '456', message: 'XHR 正文' } } })))
+      .toEqual({ id: '456', message: 'XHR 正文' });
     expect(parseWebFeedDetail('{不是合法 JSON')).toBeNull();
   });
 });

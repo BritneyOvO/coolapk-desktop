@@ -246,6 +246,8 @@ pub struct CoolapkClient {
     redirect_client: RwLock<Client>,
     auth: RwLock<CoolapkAuth>,
     user_cookie: RwLock<Option<String>>,
+    /// 网易易盾验证成功后由官方 CookieInterceptor 注入的会话级 validate Cookie。
+    captcha_cookie: RwLock<Option<String>>,
     cookie_file: RwLock<Option<PathBuf>>,
     device_profile: RwLock<DeviceProfile>,
     native_device_profile: DeviceProfile,
@@ -1087,6 +1089,7 @@ impl CoolapkClient {
             redirect_client: RwLock::new(redirect_client),
             auth: RwLock::new(CoolapkAuth::new(device_code.clone())),
             user_cookie: RwLock::new(None),
+            captcha_cookie: RwLock::new(None),
             cookie_file: RwLock::new(None),
             device_profile: RwLock::new(DeviceProfile::default()),
             native_device_profile,
@@ -1172,6 +1175,88 @@ impl CoolapkClient {
         let needs_ddid = classify_path(path).needs_ddid;
         let ddid = if needs_ddid { self.effective_custom_ddid() } else { None };
         cookie_for_request(cookie, needs_ddid, ddid.as_deref())
+    }
+
+    /// 按官方 CookieInterceptor 规则保存验证码通过后的 validate Cookie。
+    /// 官方会对 Cookie 值做 URL 编码，并在后续所有酷安域请求中合并发送。
+    fn set_captcha_validate_cookie(&self, token: &str) -> Result<(), String> {
+        let encoded = encode_login_cookie_value(token);
+        let mut guard = self
+            .captcha_cookie
+            .write()
+            .map_err(|_| "failed to update captcha state".to_string())?;
+        *guard = Some(encoded);
+        Ok(())
+    }
+
+    /// 官方 v00.C0368.onValidate：captchaField 为空时写入 validate Cookie；
+    /// 非空时仅在 POST 表单中注入对应字段。返回值是 POST 表单需要追加的 (字段名, 值)。
+    fn prepare_captcha_credential(
+        &self,
+        token: Option<&str>,
+        captcha_field: Option<&str>,
+    ) -> Result<Option<(String, String)>, String> {
+        let token = match token.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(token) => token,
+            None => return Ok(None),
+        };
+        if token.len() > 2048
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b';')
+        {
+            return Err("验证码令牌格式无效".to_string());
+        }
+        let field = captcha_field.map(str::trim).unwrap_or("");
+        if field.is_empty() {
+            self.set_captcha_validate_cookie(token)?;
+            return Ok(None);
+        }
+        let field = if field.len() <= 64
+            && field
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            field.to_string()
+        } else {
+            "_v2_post_token".to_string()
+        };
+        Ok(Some((field, token.to_string())))
+    }
+
+    fn cookie_header_for_path(&self, path: &str) -> Result<Option<HeaderValue>, String> {
+        let account_cookie = self
+            .user_cookie
+            .read()
+            .map_err(|_| "failed to read login state".to_string())?
+            .clone();
+        let validate = self
+            .captcha_cookie
+            .read()
+            .map_err(|_| "failed to read captcha state".to_string())?
+            .clone();
+        let mut cookie = account_cookie
+            .map(|cookie| self.cookie_for_path(&cookie, path))
+            .unwrap_or_default();
+        if let Some(validate) = validate {
+            cookie = merge_cookie_value(&cookie, "validate", &validate);
+        }
+        if cookie.is_empty() {
+            return Ok(None);
+        }
+        Ok(HeaderValue::from_str(&cookie).ok())
+    }
+
+    fn captcha_only_cookie_header(&self) -> Result<Option<HeaderValue>, String> {
+        let validate = self
+            .captcha_cookie
+            .read()
+            .map_err(|_| "failed to read captcha state".to_string())?
+            .clone();
+        let Some(validate) = validate else {
+            return Ok(None);
+        };
+        Ok(HeaderValue::from_str(&format!("validate={validate}")).ok())
     }
 
     /// 账号绑定的固定设备码：
@@ -1688,6 +1773,9 @@ impl CoolapkClient {
             Some(safe_ascii)
         };
         drop(stored);
+        if let Ok(mut captcha) = self.captcha_cookie.write() {
+            *captcha = None;
+        }
         // 登录态变化（登录/登出/切换账号）后同步设备码
         self.sync_device_code();
         Ok(())
@@ -1764,18 +1852,10 @@ impl CoolapkClient {
                 .query(query),
         )?;
 
-        let cookie = self
-            .user_cookie
-            .read()
-            .map_err(|_| "failed to read login state".to_string())?
-            .clone();
         let mut cookie_attached = false;
-        if let Some(cookie) = cookie {
-            let full_cookie = self.cookie_for_path(&cookie, path);
-            if let Ok(header_val) = reqwest::header::HeaderValue::from_str(&full_cookie) {
-                request = request.header(COOKIE, header_val);
-                cookie_attached = true;
-            }
+        if let Some(header_val) = self.cookie_header_for_path(path)? {
+            request = request.header(COOKIE, header_val);
+            cookie_attached = true;
         }
         log::debug!(
             "api.request method={} path={} cookie_attached={}",
@@ -1834,45 +1914,105 @@ impl CoolapkClient {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<Value, String> {
+        self.public_api_request_from(api_origin, Method::GET, path, query, None)
+            .await
+    }
+
+    async fn public_api_post_from(
+        &self,
+        api_origin: &str,
+        path: &str,
+        query: &[(&str, String)],
+        form: &[(&str, String)],
+    ) -> Result<Value, String> {
+        self.public_api_request_from(api_origin, Method::POST, path, query, Some(form))
+            .await
+    }
+
+    async fn public_api_request_from(
+        &self,
+        api_origin: &str,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        form: Option<&[(&str, String)]>,
+    ) -> Result<Value, String> {
         if api_origin != "https://api.coolapk.com" && api_origin != "https://api2.coolapk.com" {
             return Err("不受信任的酷安 API 主机".to_string());
         }
         let started = std::time::Instant::now();
         let log_path = path.split('?').next().unwrap_or(path);
+        let method_name = method.as_str().to_string();
 
         // 公开内容只读回退使用本机持久化的游客设备码，不携带账号 Cookie。
         // 这样既能避开登录设备触发的 -415，也不会改变已绑定账号的写操作指纹。
+        // 验证码通过后的 validate Cookie 是会话级验证凭据，不属于账号 Cookie，按官方
+        // CookieInterceptor 规则同步携带，便于验证后重试的公开详情请求通过。
         let public_device_code = device_code_with_profile(&self.guest_device_code(), &self.effective_device_profile());
         let public_token = CoolapkAuth::new(public_device_code.clone()).get_app_token()?;
         let device_header = HeaderValue::from_str(&public_device_code)
             .map_err(|_| "公开读取设备码格式无效".to_string())?;
-        log::debug!("api.guest_request path={} cookie_attached=false", log_path);
-        let response = self
+        let mut request = self
             .api_client()?
-            .get(format!("{api_origin}{path}"))
+            .request(method, format!("{api_origin}{path}"))
             .header("X-App-Token", public_token)
             .header("X-App-Device", device_header)
             .header("X-Requested-With", "XMLHttpRequest")
-            .query(query)
-            .send()
-            .await
-            .map_err(|error| {
-                log::warn!("api.guest_transport_failed path={} timeout={} elapsed_ms={} cause={}",
-                    log_path, error.is_timeout(), started.elapsed().as_millis(), error_cause_chain(&error));
-                error.to_string()
-            })?;
+            .query(query);
+        let mut cookie_attached = false;
+        if let Some(header_val) = self.captcha_only_cookie_header()? {
+            request = request.header(COOKIE, header_val);
+            cookie_attached = true;
+        }
+        if let Some(form) = form {
+            request = request.form(form);
+        }
+        log::debug!(
+            "api.guest_request method={} path={} cookie_attached={}",
+            method_name,
+            log_path,
+            cookie_attached
+        );
+        let response = request.send().await.map_err(|error| {
+            log::warn!(
+                "api.guest_transport_failed method={} path={} timeout={} elapsed_ms={} cause={}",
+                method_name,
+                log_path,
+                error.is_timeout(),
+                started.elapsed().as_millis(),
+                error_cause_chain(&error)
+            );
+            error.to_string()
+        })?;
         let status = response.status();
         let result = response_json(response).await;
         match &result {
-            Err(error) => log::warn!("api.guest_response_failed path={} status={} reason={} elapsed_ms={}",
-                log_path, status.as_u16(), classify_api_failure(error), started.elapsed().as_millis()),
+            Err(error) => log::warn!(
+                "api.guest_response_failed method={} path={} status={} reason={} elapsed_ms={}",
+                method_name,
+                log_path,
+                status.as_u16(),
+                classify_api_failure(error),
+                started.elapsed().as_millis()
+            ),
             Ok(value) => {
                 if let Some((code, reason)) = application_failure(value) {
-                    log::warn!("api.guest_application_failed path={} status={} code={} reason={}",
-                        log_path, status.as_u16(), code, reason);
+                    log::warn!(
+                        "api.guest_application_failed method={} path={} status={} code={} reason={}",
+                        method_name,
+                        log_path,
+                        status.as_u16(),
+                        code,
+                        reason
+                    );
                 } else {
-                    log::debug!("api.guest_response_ok path={} status={} elapsed_ms={}",
-                        log_path, status.as_u16(), started.elapsed().as_millis());
+                    log::debug!(
+                        "api.guest_response_ok method={} path={} status={} elapsed_ms={}",
+                        method_name,
+                        log_path,
+                        status.as_u16(),
+                        started.elapsed().as_millis()
+                    );
                 }
             }
         }
@@ -2234,6 +2374,7 @@ impl CoolapkClient {
 
         // APK 列表分页使用 Entity.entityId 生成 firstItem 和 lastItem，清洗时需要保留该游标字段。
         copy_first_field(&mut cleaned, obj, "entityId", &["entityId", "entity_id"]);
+        copy_first_field(&mut cleaned, obj, "extraFromApi", &["extraFromApi", "extra_from_api"]);
         copy_first_field(&mut cleaned, obj, "enableModify", &["enableModify", "enable_modify"]);
         // 官方 publish_status=1 表示仅自己可见；不能用审核/发布状态 status 代替。
         copy_first_field(&mut cleaned, obj, "publishStatus", &["publishStatus", "publish_status"]);
@@ -2667,6 +2808,8 @@ impl CoolapkClient {
 
         Some(json!({
             "id": obj.get("id").map(value_to_string).unwrap_or_else(|| package_name.clone()),
+            "entityId": get_str_by_keys(obj, &["entityId", "entity_id"]).unwrap_or_default(),
+            "apkId": get_str_by_keys(obj, &["apkId", "apk_id", "aid", "id"]).unwrap_or_default(),
             "title": title,
             "packageName": package_name,
             "icon": icon,
@@ -3187,14 +3330,33 @@ impl CoolapkClient {
     /// 公共请求层，使登录 Cookie、游客设备码和设备请求头与一级评论保持一致。
     pub async fn get_sub_replies_paged(
         &self,
-        _feed_id: &str,
+        feed_id: &str,
         reply_id: &str,
         page: u32,
         last_item: &str,
     ) -> Result<Value, String> {
+        self.get_sub_replies_paged_with_captcha(feed_id, reply_id, page, last_item, None, None)
+            .await
+    }
+
+    /// 带验证码凭据的楼中楼分页请求。GET 接口的验证码通过 validate Cookie 放行；
+    /// 若服务端返回非空 captchaField，按官方 ExtraPostFieldInterceptor 规则仅 POST 生效。
+    pub async fn get_sub_replies_paged_with_captcha(
+        &self,
+        _feed_id: &str,
+        reply_id: &str,
+        page: u32,
+        last_item: &str,
+        captcha_token: Option<&str>,
+        captcha_field: Option<&str>,
+    ) -> Result<Value, String> {
         let target_reply_id = reply_id.trim();
         if target_reply_id.is_empty() {
             return Err("评论 ID 不能为空".to_string());
+        }
+
+        if let Some((field, _)) = self.prepare_captcha_credential(captcha_token, captcha_field)? {
+            log::warn!("api.captcha_post_field_ignored_on_get path=/v6/feed/replyList field={field}");
         }
 
         let mut query = vec![
@@ -3349,6 +3511,31 @@ impl CoolapkClient {
         list_type: &str,
         from_feed_author: u32,
     ) -> Result<Value, String> {
+        self.get_feed_replies_paged_with_captcha(
+            feed_id,
+            page,
+            first_item,
+            last_item,
+            list_type,
+            from_feed_author,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// 带验证码凭据的一级评论分页请求。
+    pub async fn get_feed_replies_paged_with_captcha(
+        &self,
+        feed_id: &str,
+        page: u32,
+        first_item: &str,
+        last_item: &str,
+        list_type: &str,
+        from_feed_author: u32,
+        captcha_token: Option<&str>,
+        captcha_field: Option<&str>,
+    ) -> Result<Value, String> {
         let requested_list_type = list_type.trim();
         if !requested_list_type.is_empty()
             && !matches!(
@@ -3386,7 +3573,12 @@ impl CoolapkClient {
             ("blockStatus", "0".to_string()),
             ("fromFeedAuthor", from_feed_author.to_string()),
         ]);
+        if let Some((field, _)) = self.prepare_captcha_credential(captcha_token, captcha_field)? {
+            log::warn!("api.captcha_post_field_ignored_on_get path=/v6/feed/replyList field={field}");
+        }
         let raw = self.api_get("/v6/feed/replyList", &query).await?;
+        // 校验业务/验证码错误，避免把 403 验证码响应当成空评论列表。
+        wrap_api_data(raw.clone())?;
 
         let mut cleaned_replies = Vec::new();
         if let Some(data_arr) = raw.get("data").and_then(|v| v.as_array()) {
@@ -3975,14 +4167,35 @@ impl CoolapkClient {
         Ok(json!({ "code": 200, "data": value }))
     }
 
-    pub async fn get_feed_detail(&self, feed_id: &str, post_token: Option<&str>, post_token_field: Option<&str>) -> Result<Value, String> {
+    pub async fn get_feed_detail(
+        &self,
+        feed_id: &str,
+        post_token: Option<&str>,
+        post_token_field: Option<&str>,
+        rid: Option<&str>,
+        notice_id: Option<&str>,
+        from_api: Option<&str>,
+        trace: Option<&str>,
+    ) -> Result<Value, String> {
+        // 官方 FeedDetailActivityV8 使用 POST /v6/feed/detail：
+        // query 携带 id/rid/noticeId/fromApi，表单携带 trace。
         let mut query = vec![("id", feed_id.to_string())];
-        if let Some(token) = post_token.filter(|value| !value.trim().is_empty()) {
-            // 验证令牌使用服务端指定的安全字段名，缺省时使用酷安标准字段。
-            let field = post_token_field.filter(|value| value.starts_with('_') && value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')).unwrap_or("_v2_post_token");
-            query.push((field, token.to_string()));
+        for (key, value) in [("rid", rid), ("noticeId", notice_id), ("fromApi", from_api)] {
+            if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+                query.push((key, value.to_string()));
+            }
         }
-        let primary_error = match self.api_get("/v6/feed/detail", &query).await {
+        let mut public_form: Vec<(&str, String)> = Vec::new();
+        if let Some(trace) = trace.map(str::trim).filter(|value| !value.is_empty()) {
+            public_form.push(("trace", trace.to_string()));
+        }
+        // 验证码字段为空时走 validate Cookie；非空时按官方规则注入 POST 表单。
+        let captcha_credential = self.prepare_captcha_credential(post_token, post_token_field)?;
+        let mut form = public_form.clone();
+        if let Some((field, token)) = captcha_credential.as_ref() {
+            form.push((field.as_str(), token.clone()));
+        }
+        let primary_error = match self.api_post("/v6/feed/detail", &query, &form).await {
             Ok(value) if matches!(application_failure(&value), Some((403, "captcha"))) => return Err(value.to_string()),
             Ok(value) => match wrap_api_data(value) {
                 Ok(detail) => return Ok(detail),
@@ -3995,7 +4208,7 @@ impl CoolapkClient {
         let mut public_errors = Vec::new();
         for api_origin in ["https://api.coolapk.com", "https://api2.coolapk.com"] {
             match self
-                .public_api_get_from(api_origin, "/v6/feed/detail", &query)
+                .public_api_post_from(api_origin, "/v6/feed/detail", &query, &public_form)
                 .await
             {
                 Ok(value) if matches!(application_failure(&value), Some((403, "captcha"))) => return Err(value.to_string()),
@@ -4016,9 +4229,13 @@ impl CoolapkClient {
     /// 后台索引与导出使用游客设备读取公开动态，避免将未打开的帖子记入当前账号的浏览历史。
     pub async fn get_public_feed_detail(&self, feed_id: &str) -> Result<Value, String> {
         let query = [("id", feed_id.to_string())];
+        let form: [(&str, String); 0] = [];
         let mut errors = Vec::new();
         for api_origin in ["https://api.coolapk.com", "https://api2.coolapk.com"] {
-            match self.public_api_get_from(api_origin, "/v6/feed/detail", &query).await {
+            match self
+                .public_api_post_from(api_origin, "/v6/feed/detail", &query, &form)
+                .await
+            {
                 Ok(value) => match wrap_api_data(value) {
                     Ok(detail) => return Ok(detail),
                     Err(error) => errors.push(format!("{api_origin}: {error}")),
@@ -4596,6 +4813,8 @@ impl CoolapkClient {
         uid: &str,
         page: u32,
         feed_type: &str,
+        first_item: &str,
+        last_item: &str,
     ) -> Result<Value, String> {
         let feed_endpoint = match feed_type {
             "picture" | "coolpic" => "pictureList",
@@ -4605,16 +4824,25 @@ impl CoolapkClient {
             "fav" | "favorite" => "favList",
             _ => "feedList",
         };
+        let mut query: Vec<(&str, String)> = vec![
+            ("uid", uid.to_string()),
+            ("page", page.to_string()),
+        ];
+        if !first_item.trim().is_empty() {
+            query.push(("firstItem", first_item.trim().to_string()));
+        }
+        if !last_item.trim().is_empty() {
+            query.push(("lastItem", last_item.trim().to_string()));
+        }
+        if feed_type != "reply" {
+            query.push(("isIncludeTop", "1".to_string()));
+        }
+        // 官方 user/replyList 使用 uid/page/firstItem/lastItem，block_status 为 null 时省略；
+        // 只有动态列表等接口携带 isIncludeTop，评论列表不能附带该参数。
         let raw = self
-            .api_get(
-                &format!("/v6/user/{feed_endpoint}"),
-                &[
-                    ("uid", uid.to_string()),
-                    ("page", page.to_string()),
-                    ("isIncludeTop", "1".to_string()),
-                ],
-            )
+            .api_get(&format!("/v6/user/{feed_endpoint}"), &query)
             .await?;
+        wrap_api_data(raw.clone())?;
         Ok(json!({ "code": 200, "data": Self::extract_cleaned_list(&raw) }))
     }
 
@@ -4738,6 +4966,7 @@ impl CoolapkClient {
             _ => return Err(format!("不支持的用户页 Tab: {tab}")),
         };
 
+        wrap_api_data(raw.clone())?;
         if raw.get("code").and_then(Value::as_i64) == Some(200) {
             return Ok(raw);
         }
@@ -7208,6 +7437,9 @@ impl CoolapkClient {
             .map_err(|_| "failed to lock login state".to_string())?;
         *stored = None;
         drop(stored);
+        if let Ok(mut captcha) = self.captcha_cookie.write() {
+            *captcha = None;
+        }
         // 清空当前登录标记（保留账户记录，便于下次快速切换）
         let mut root = self.load_accounts_root();
         root["lastLoginUid"] = json!("");
@@ -7700,18 +7932,23 @@ impl CoolapkClient {
         media_type: &str,
         is_recommend: i32,
         page: u32,
+        first_item: &str,
+        last_item: &str,
     ) -> Result<Value, String> {
-        let raw = self
-            .api_get(
-                "/v6/product/mediaList",
-                &[
-                    ("id", product_id.to_string()),
-                    ("type", media_type.to_string()),
-                    ("is_recommend", is_recommend.to_string()),
-                    ("page", page.to_string()),
-                ],
-            )
-            .await?;
+        let mut query = vec![
+            ("id", product_id.to_string()),
+            ("type", media_type.to_string()),
+            ("is_recommend", is_recommend.to_string()),
+            ("page", page.to_string()),
+        ];
+        if !first_item.trim().is_empty() {
+            query.push(("firstItem", first_item.trim().to_string()));
+        }
+        if !last_item.trim().is_empty() {
+            query.push(("lastItem", last_item.trim().to_string()));
+        }
+        let raw = self.api_get("/v6/product/mediaList", &query).await?;
+        wrap_api_data(raw.clone())?;
         Ok(json!({ "code": 200, "data": Self::extract_cleaned_list(&raw) }))
     }
 
@@ -8398,24 +8635,34 @@ impl CoolapkClient {
     }
 
     /// 相关应用列表
-    /// 数据来源: GET /v6/apk/search?q={包名}&apkType=0&searchType=related&page={page}
-    /// 官方客户端 RelatedAppsFragment 经 /v6/apk/search 的 searchType=related 获取相关应用
+    /// 数据来源: GET /v6/apk/search?q={keywords}&apkType=0&searchType=related&page={page}
+    /// 官方客户端 RelatedAppsFragment 经 /v6/apk/search 的 searchType=related 获取相关应用，
+    /// 关键词取应用详情 keywords，并使用首尾 apkId 作为 firstItem/lastItem 翻页。
     pub async fn get_apk_related_apps(
         &self,
-        package_name: &str,
+        keyword: &str,
         page: u32,
+        first_item: &str,
+        last_item: &str,
     ) -> Result<Value, String> {
-        let raw = self
-            .api_get(
-                "/v6/apk/search",
-                &[
-                    ("q", package_name.to_string()),
-                    ("apkType", "0".to_string()),
-                    ("searchType", "related".to_string()),
-                    ("page", page.to_string()),
-                ],
-            )
-            .await?;
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            return Err("相关应用关键词不能为空".to_string());
+        }
+        let mut query = vec![
+            ("q", keyword.to_string()),
+            ("apkType", "0".to_string()),
+            ("searchType", "related".to_string()),
+            ("page", page.to_string()),
+        ];
+        if !first_item.trim().is_empty() {
+            query.push(("firstItem", first_item.trim().to_string()));
+        }
+        if !last_item.trim().is_empty() {
+            query.push(("lastItem", last_item.trim().to_string()));
+        }
+        let raw = self.api_get("/v6/apk/search", &query).await?;
+        wrap_api_data(raw.clone())?;
         let apks = Self::extract_apk_list(&raw, "all");
         Ok(json!({ "code": 200, "data": apks }))
     }
@@ -9044,6 +9291,20 @@ fn wrap_api_data(response: Value) -> Result<Value, String> {
         }
     }
 
+    let msg_status = response
+        .get("messageStatus")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if matches!(
+        msg_status,
+        "err_request_captcha" | "err_request_captcha_v2" | "err_request_mobile"
+    ) || response.get("messageExtra").is_some()
+    {
+        return Err(
+            serde_json::to_string(&response).unwrap_or_else(|_| "当前访问需要验证码".to_string()),
+        );
+    }
+
     if let Some(message) = response.get("message").and_then(Value::as_str) {
         let code = response
             .get("code")
@@ -9053,14 +9314,6 @@ fn wrap_api_data(response: Value) -> Result<Value, String> {
             })
             .unwrap_or(200);
         let status = response.get("status").and_then(|v| v.as_i64()).unwrap_or(1);
-        let msg_status = response
-            .get("messageStatus")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-
-        if msg_status == "err_request_captcha_v2" || response.get("messageExtra").is_some() {
-            return Err(serde_json::to_string(&response).unwrap_or_else(|_| message.to_string()));
-        }
 
         // 酷安成功信封：code 为 200/0/1 且 status 为 0/1（status=1004/500 等均属失败，
         // 例如"网络环境异常"会以 HTTP 200 + status=1004/500 的形式返回）

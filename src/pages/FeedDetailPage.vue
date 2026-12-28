@@ -42,7 +42,7 @@
 import { computed, inject, onActivated, onDeactivated, onMounted, provide, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { navigateBack } from '../utils/navigation';
-import { CoolapkTauriAPI } from '../api/coolapk';
+import { CoolapkTauriAPI, type FeedDetailRequestOptions } from '../api/coolapk';
 import { useAppStore } from '../stores/app';
 import FeedCard from '../components/feed/FeedCard.vue';
 import FeedDetailSplitLayout from '../components/feed/FeedDetailSplitLayout.vue';
@@ -152,7 +152,29 @@ async function fetchDetail() {
   loading.value = true;
   error.value = '';
   try {
-    const response: any = await CoolapkTauriAPI.getFeedDetail(requestedFeedId);
+    const context = appStore.getFeedDetailContext(requestedFeedId);
+    const routeText = (key: string) => {
+      const value = route.query[key];
+      return typeof value === 'string' ? value.trim() : '';
+    };
+    const firstText = (...values: unknown[]) => {
+      for (const value of values) {
+        if (typeof value === 'string' && value.trim()) return value.trim();
+      }
+      return '';
+    };
+    const detailOptions: FeedDetailRequestOptions = {};
+    const rid = targetReplyId.value || routeText('rid');
+    const noticeId = firstText(routeText('noticeId'), context?.noticeId, context?.notice_id);
+    const fromApi = firstText(routeText('fromApi'), context?.extraFromApi, context?.extra_from_api, context?.fromApi);
+    const trace = firstText(routeText('trace'), context?.trace, context?.extra_key, context?.extraKey);
+    if (rid) detailOptions.rid = rid;
+    if (noticeId) detailOptions.noticeId = noticeId;
+    if (fromApi) detailOptions.fromApi = fromApi;
+    if (trace) detailOptions.trace = trace;
+    const response: any = Object.keys(detailOptions).length
+      ? await CoolapkTauriAPI.getFeedDetail(requestedFeedId, detailOptions)
+      : await CoolapkTauriAPI.getFeedDetail(requestedFeedId);
     const detail = response?.data;
     if (!detail) throw new Error('接口没有返回原动态内容');
     if (currentRequest !== requestVersion || requestedFeedId !== feedId.value) return;

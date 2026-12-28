@@ -18,6 +18,7 @@ describe('coolapkEmoji', () => {
     expect(result).toContain('coolapk_emotion_1_hahaha.png');
     expect(result).toContain('alt="[哈哈哈]"');
     expect(result).toContain('title="哈哈哈"');
+    expect(result).toContain('referrerpolicy="no-referrer"');
   });
 
   it('renderCoolapkEmoji converts [牛牛点赞] to img tag with data URL', () => {

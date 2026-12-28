@@ -15,6 +15,7 @@ export function createEditorTextNodes(text: string): Node[] {
     else {
       const image = document.createElement('img');
       image.className = 'coolapk-emoji'; image.src = url; image.alt = match[0]; image.title = name;
+      image.referrerPolicy = 'no-referrer';
       image.dataset.emoji = match[0]; image.contentEditable = 'false'; nodes.push(image);
     }
     offset = match.index! + match[0].length;
