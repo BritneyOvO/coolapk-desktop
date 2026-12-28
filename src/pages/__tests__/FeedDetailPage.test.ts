@@ -92,6 +92,32 @@ describe('官方详情评论加载', () => {
     expect(wrapper.find('feed-card-stub').attributes('targetreplyid')).toBe('123');
     wrapper.unmount();
   });
+  it('keep-alive 缓存恢复时若加载长时间未完成则自动重新拉取', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    mocks.context.mockReturnValue(null);
+    mocks.detail.mockReset();
+    mocks.detail.mockImplementation(() => new Promise(() => {}));
+    const show = ref(true);
+    const Host = defineComponent({
+      components: { FeedDetailPage },
+      setup: () => ({ show }),
+      template: '<keep-alive><FeedDetailPage v-if="show" feed-id="42" /></keep-alive>',
+    });
+    const wrapper = mount(Host, { global: { stubs: { FeedCard: true, QuestionAnswerCard: true, LoadingState: true, ErrorState: true, EmptyState: true } } });
+    try {
+      await flushPromises();
+      expect(mocks.detail).toHaveBeenCalledTimes(1);
+      show.value = false;
+      await flushPromises();
+      nowSpy.mockReturnValue(1_000_000 + 61_000);
+      show.value = true;
+      await flushPromises();
+      expect(mocks.detail).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper.unmount();
+      nowSpy.mockRestore();
+    }
+  });
 });
 
 describe('详情页在桌面布局下按开关切换分栏', () => {

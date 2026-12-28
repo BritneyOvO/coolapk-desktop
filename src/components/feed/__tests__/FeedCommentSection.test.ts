@@ -3,6 +3,7 @@ import { DOMWrapper, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { useAuthStore } from '../../../stores/auth';
 import { useSettingsStore } from '../../../stores/settings';
+import { router } from '../../../router';
 import { shuzilmGuideState } from '../../../utils/shuzilmDeviceGuide';
 import { clearRecentEmojis } from '../../../utils/recentEmojis';
 
@@ -699,6 +700,60 @@ describe('评论完整信息展示', () => {
     await hidden.find('.comment-textarea').trigger('keydown', { key: 'Escape' });
     expect(hidden.emitted('collapse')).toBeUndefined();
     hidden.unmount();
+  });
+
+  it('点击一级评论头像进入对应用户主页而不触发回复', async () => {
+    const push = vi.spyOn(router, 'push').mockResolvedValue();
+    const wrapper = mountSection({ uid: '123456', username: '头像主人' });
+    const targetBar = () => document.body.querySelector('.comment-reply-target-bar');
+    try {
+      await wrapper.get('.comment-avatar').trigger('click');
+      await flushPromises();
+      expect(push).toHaveBeenCalledWith('/user/123456');
+      expect(targetBar()).toBeNull();
+
+      // 点击正文仍然保持原有回复行为
+      await wrapper.get('.comment-text').trigger('click');
+      expect(targetBar()).not.toBeNull();
+    } finally {
+      wrapper.unmount();
+      push.mockRestore();
+    }
+  });
+
+  it('点击楼中楼头像进入对应用户主页且不冒泡触发楼层回复', async () => {
+    const push = vi.spyOn(router, 'push').mockResolvedValue();
+    const wrapper = mountSection({
+      uid: '111',
+      username: '楼主用户',
+      replyRows: [
+        { id: 'sub-1', fromUid: '987654', fromUserName: '子回复用户', message: '楼中楼回复内容' },
+        { id: 'sub-2', userInfo: { uid: '555666', username: '嵌套用户' }, message: '嵌套资料用户' },
+      ],
+    });
+    const targetBar = () => document.body.querySelector('.comment-reply-target-bar');
+    try {
+      const avatars = wrapper.findAll('.sub-reply-avatar');
+      expect(avatars.length).toBe(2);
+      await avatars[0].trigger('click');
+      await flushPromises();
+      expect(push).toHaveBeenLastCalledWith('/user/987654');
+      expect(targetBar()).toBeNull();
+
+      await avatars[1].trigger('click');
+      await flushPromises();
+      expect(push).toHaveBeenLastCalledWith('/user/555666');
+      expect(targetBar()).toBeNull();
+
+      // 无有效数字 UID 时不跳转
+      await wrapper.setProps({ comments: [{ id: 'c1', uid: 'deleted', username: '异常用户', message: '正文' }] });
+      await wrapper.findAll('.comment-avatar')[0].trigger('click');
+      await flushPromises();
+      expect(push).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper.unmount();
+      push.mockRestore();
+    }
   });
 
 });

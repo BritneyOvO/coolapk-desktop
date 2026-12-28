@@ -1779,3 +1779,32 @@ fn test_native_device_profile_survives_settings_sync_and_custom_reset() {
     client.update_device_profile(DeviceProfile { device_id: Some("saved-device-id".into()), ..Default::default() });
     verify(native_ua, "; Apple; Apple; iPhone17,3; 22A3354;");
 }
+
+#[test]
+fn test_captcha_error_json_preserves_pure_envelope() {
+    let envelope = json!({
+        "code": 403,
+        "message": "当前访问需要验证码",
+        "messageStatus": "err_request_captcha_v2",
+        "messageExtra": "{\"captchaId\":\"5fc4c10eccd64d178982bc560da43a91\",\"captchaField\":\"\"}"
+    });
+    let raw = envelope.to_string();
+    assert_eq!(captcha_error_json(&format!("  {raw} \n")), Some(raw.clone()));
+
+    // messageStatus 为验证码但 code 非 403 时同样识别，且不丢失 messageExtra 中的 captchaId/captchaField
+    let alt = json!({
+        "code": 200,
+        "message": "当前访问需要验证码",
+        "messageStatus": "err_request_captcha",
+        "messageExtra": "{\"captchaId\":\"abc\",\"captchaField\":\"_field\"}"
+    }).to_string();
+    assert_eq!(captcha_error_json(&alt), Some(alt));
+
+    let code_only = json!({ "code": 403, "message": "当前访问需要验证码" }).to_string();
+    assert_eq!(captcha_error_json(&code_only), Some(code_only));
+
+    assert!(captcha_error_json("动态详情加载失败：timeout；游客接口：timeout").is_none());
+    assert!(captcha_error_json("网络环境异常").is_none());
+    assert!(captcha_error_json(&json!({ "code": 403, "message": "无权访问" }).to_string()).is_none());
+    assert!(captcha_error_json(&json!({ "code": 500, "message": "服务器内部错误" }).to_string()).is_none());
+}

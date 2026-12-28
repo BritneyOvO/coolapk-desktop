@@ -4204,6 +4204,12 @@ impl CoolapkClient {
             Err(error) => error,
         };
 
+        // 主请求返回的验证码 JSON（含 messageExtra.captchaId / captchaField）必须原样透传给前端，
+        // 不能与后续游客错误拼接成非 JSON 文本，否则前端无法解析服务端下发的验证码配置。
+        if let Some(captcha_json) = captcha_error_json(&primary_error) {
+            return Err(captcha_json);
+        }
+
         // 动态属于公开内容：登录请求不可用时改用独立游客设备码，并且明确不携带账号 Cookie。
         let mut public_errors = Vec::new();
         for api_origin in ["https://api.coolapk.com", "https://api2.coolapk.com"] {
@@ -4214,9 +4220,19 @@ impl CoolapkClient {
                 Ok(value) if matches!(application_failure(&value), Some((403, "captcha"))) => return Err(value.to_string()),
                 Ok(value) => match wrap_api_data(value) {
                     Ok(detail) => return Ok(detail),
-                    Err(error) => public_errors.push(format!("{api_origin}: {error}")),
+                    Err(error) => {
+                        if let Some(captcha_json) = captcha_error_json(&error) {
+                            return Err(captcha_json);
+                        }
+                        public_errors.push(format!("{api_origin}: {error}"));
+                    }
                 },
-                Err(error) => public_errors.push(format!("{api_origin}: {error}")),
+                Err(error) => {
+                    if let Some(captcha_json) = captcha_error_json(&error) {
+                        return Err(captcha_json);
+                    }
+                    public_errors.push(format!("{api_origin}: {error}"));
+                }
             }
         }
 
@@ -9282,6 +9298,27 @@ fn rank_feed_url(rank_type: &str) -> Option<&'static str> {
         "index" => Some("#/feed/statList?statType=7days&sortField=detailnum"),
         _ => None,
     }
+}
+
+/// 判断错误字符串是否为验证码业务信封，返回可直接交给前端的纯 JSON 文本。
+fn captcha_error_json(message: &str) -> Option<String> {
+    let trimmed = message.trim();
+    let value: Value = serde_json::from_str(trimmed).ok()?;
+    let obj = value.as_object()?;
+    let code = obj.get("code").and_then(Value::as_i64)
+        .or_else(|| obj.get("code").and_then(Value::as_str).and_then(|s| s.trim().parse().ok()));
+    let msg_status = obj.get("messageStatus").and_then(Value::as_str).unwrap_or("");
+    if msg_status.starts_with("err_request_captcha") {
+        return Some(trimmed.to_string());
+    }
+    if obj.get("messageExtra").and_then(Value::as_str).is_some_and(|extra| extra.contains("captchaId")) {
+        return Some(trimmed.to_string());
+    }
+    let reason = format!("{msg_status} {}", obj.get("message").and_then(Value::as_str).unwrap_or(""));
+    if code == Some(403) && (reason.to_lowercase().contains("captcha") || reason.contains("验证码")) {
+        return Some(trimmed.to_string());
+    }
+    None
 }
 
 fn wrap_api_data(response: Value) -> Result<Value, String> {

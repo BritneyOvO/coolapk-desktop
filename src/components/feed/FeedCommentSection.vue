@@ -220,7 +220,8 @@
             :plugin-url="getCommentPluginUrl(c)"
             :size="32"
             alt="头像"
-            @click="setReplyTarget(c.username || c.userInfo?.username, c.id)"
+            title="查看用户主页"
+            @click.stop="openCommentUser(c)"
           />
         </UserHoverCard>
 
@@ -353,6 +354,8 @@
                   :plugin-url="getCommentPluginUrl(sub)"
                   :size="28"
                   alt="头像"
+                  title="查看用户主页"
+                  @click.stop="openCommentUser(sub)"
                 />
               </UserHoverCard>
               <div class="sub-reply-main">
@@ -550,6 +553,7 @@ import { reactiveUserProfileMap, getCachedUserProfileSync } from '../../utils/us
 import { verifyWithCaptcha, extractCaptchaParamsFromResponse } from '../../utils/neteaseCaptcha';
 import { openShuzilmGuide, isRiskControlError } from '../../utils/shuzilmDeviceGuide';
 import { hasActiveTextSelection } from '../../utils/selection';
+import { normalizeUserUid } from '../../utils/userRoute';
 import {
   COMMENT_SORT_OPTIONS,
   formatCommentAbsoluteTime,
@@ -1500,6 +1504,16 @@ function buildFinalMessage(text: string): string {
     return `${base}\n来自 ${settingsStore.settings.deviceSignature.trim()}`;
   }
   return base;
+}
+
+/** 评论区点击头像进入对应用户主页，并阻止冒泡触发所在楼层的回复逻辑。 */
+async function openCommentUser(item: any) {
+  const uid = normalizeUserUid(
+    item?.uid || item?.fromUid || item?.userId || item?.user_id || item?.userInfo?.uid,
+  );
+  if (!uid) return;
+  const { router } = await import('../../router');
+  void router.push(`/user/${encodeURIComponent(uid)}`);
 }
 
 function setReplyTarget(username?: string, replyId?: string | number) {
@@ -2753,6 +2767,7 @@ async function handleSend() {
   object-fit: cover;
   flex-shrink: 0;
   margin-top: 2px;
+  cursor: pointer;
 }
 
 .sub-reply-main {
