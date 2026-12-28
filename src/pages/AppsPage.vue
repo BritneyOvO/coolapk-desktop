@@ -103,6 +103,7 @@ import AppImage from '../components/common/AppImage.vue';
 import AppButton from '../components/common/AppButton.vue';
 import LoadingState from '../components/common/LoadingState.vue';
 import EmptyState from '../components/common/EmptyState.vue';
+import { DEFAULT_AVATAR_DATA_URI } from '../utils/image';
 
 const router = useRouter();
 const activeCat = ref('recommend');
@@ -144,7 +145,7 @@ function getAppIcon(app: any): string {
     app.apkRomIcon ||
     app.logo ||
     app.pic ||
-    'https://c2.coolapk.com/coolmarket/apk/default_avatar.png'
+    DEFAULT_AVATAR_DATA_URI
   );
 }
 

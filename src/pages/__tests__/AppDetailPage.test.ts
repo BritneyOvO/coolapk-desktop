@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   getAppDetail: vi.fn(), getApkRecommendList: vi.fn(),
-  getApkFeeds: vi.fn(), getApkComments: vi.fn(),
+  getApkFeeds: vi.fn(), getApkComments: vi.fn(), getApkRelatedApps: vi.fn(),
 }));
 vi.mock('../../api/coolapk', () => ({ CoolapkTauriAPI: api }));
 vi.mock('../../stores/downloads', () => ({ useDownloadStore: () => ({ initialize: vi.fn() }) }));
@@ -18,6 +18,7 @@ beforeEach(() => {
   api.getApkRecommendList.mockResolvedValue({ data: [] });
   api.getApkFeeds.mockReset().mockResolvedValue({ data: [{ id: 'discussion', message: '讨论' }] });
   api.getApkComments.mockReset().mockResolvedValue({ data: [{ id: 'comment', message: '评论' }] });
+  api.getApkRelatedApps.mockReset().mockResolvedValue({ data: [] });
 });
 
 async function setup() {
@@ -73,6 +74,31 @@ describe('应用动态排序', () => {
     await wrapper.findAll('.detail-tab-item').find(b => b.text() === '讨论')!.trigger('click');
     await flushPromises();
     expect(api.getApkFeeds).toHaveBeenLastCalledWith('com.test.app', 'lastupdate_desc', 1);
+    wrapper.unmount();
+  });
+
+  it('相关应用使用应用关键词请求，并按首尾 apkId 翻页', async () => {
+    api.getAppDetail.mockResolvedValue({
+      data: { id: '42', title: '应用', packageName: 'com.test.app', keywords: '微信,qq,腾讯' },
+    });
+    api.getApkRelatedApps
+      .mockResolvedValueOnce({ data: [
+        { id: '101', apkId: '101', packageName: 'com.a', title: 'A' },
+        { id: '202', apkId: '202', packageName: 'com.b', title: 'B' },
+      ] })
+      .mockResolvedValueOnce({ data: [{ id: '303', apkId: '303', packageName: 'com.c', title: 'C' }] });
+
+    const wrapper = await setup();
+    await wrapper.findAll('.detail-tab-item').find(b => b.text() === '相关应用')!.trigger('click');
+    await flushPromises();
+    expect(api.getApkRelatedApps).toHaveBeenLastCalledWith('微信,qq,腾讯', 1);
+
+    await wrapper.get('.page-container').trigger('scroll');
+    await flushPromises();
+    expect(api.getApkRelatedApps).toHaveBeenLastCalledWith('微信,qq,腾讯', 2, {
+      firstItem: '101',
+      lastItem: '202',
+    });
     wrapper.unmount();
   });
 });

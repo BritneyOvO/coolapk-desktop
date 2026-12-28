@@ -104,6 +104,18 @@ describe('CoolapkTauriAPI 内容新页接口封装', () => {
     expect(invoke).toHaveBeenCalledWith('get_public_feed_detail', { feedId: '123' });
   });
 
+  it('后台游客详情被验证码拦截时使用网页 XHR 的 responseData.data 兜底', async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'get_public_feed_detail') {
+        throw JSON.stringify({ code: 403, messageStatus: 'err_request_captcha_v2' });
+      }
+      return okResponse({ html: JSON.stringify({ responseData: { data: { id: '123', message: '网页公开正文' } } }) });
+    });
+
+    await expect(CoolapkTauriAPI.getPublicFeedDetail('123')).resolves.toEqual(okResponse({ id: '123', message: '网页公开正文' }));
+    expect(invoke).toHaveBeenLastCalledWith('fetch_external_page', { url: 'https://www.coolapk.com/feed/123' });
+  });
+
   it('详情接口触发验证码后带令牌重试一次', async () => {
     (window as any).initNECaptcha = vi.fn((config) => {
       config.onVerify?.(null, { validate: 'validated' });
@@ -112,7 +124,110 @@ describe('CoolapkTauriAPI 内容新页接口封装', () => {
 
     await expect(CoolapkTauriAPI.getFeedDetail('456')).resolves.toEqual(okResponse({ message: '完整正文' }));
     expect(invoke).toHaveBeenNthCalledWith(1, 'get_feed_detail', { feedId: '456' });
-    expect(invoke).toHaveBeenNthCalledWith(2, 'get_feed_detail', { feedId: '456', postToken: 'NEC:414e5c9b:validated', postTokenField: '_v2_post_token' });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'get_feed_detail', { feedId: '456', postToken: 'NEC:414e5c9b:validated', postTokenField: '' });
+  });
+
+  it('详情请求携带官方 rid/noticeId/fromApi/trace 上下文并在验证码重试时保留', async () => {
+    (window as any).initNECaptcha = vi.fn((config) => {
+      config.onVerify?.(null, { validate: 'validated' });
+    });
+    vi.mocked(invoke).mockRejectedValueOnce(JSON.stringify({ code: 403, messageStatus: 'err_request_captcha_v2' })).mockResolvedValueOnce(okResponse({ message: '完整正文' }));
+
+    await expect(CoolapkTauriAPI.getFeedDetail('456', {
+      rid: '321',
+      noticeId: 'notice-1',
+      fromApi: '/feed/detail',
+      trace: 'trace-key',
+    })).resolves.toEqual(okResponse({ message: '完整正文' }));
+
+    const context = { rid: '321', noticeId: 'notice-1', fromApi: '/feed/detail', trace: 'trace-key' };
+    expect(invoke).toHaveBeenNthCalledWith(1, 'get_feed_detail', { feedId: '456', ...context });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'get_feed_detail', {
+      feedId: '456',
+      ...context,
+      postToken: 'NEC:414e5c9b:validated',
+      postTokenField: '',
+    });
+  });
+
+  it('评论列表触发验证码后携带 validate 凭据重试一次', async () => {
+    (window as any).initNECaptcha = vi.fn((config) => {
+      config.onVerify?.(null, { validate: 'validated' });
+    });
+    vi.mocked(invoke).mockRejectedValueOnce(JSON.stringify({
+      code: 403,
+      messageStatus: 'err_request_captcha_v2',
+      messageExtra: JSON.stringify({ captchaId: 'captcha-id', captchaField: '' }),
+    })).mockResolvedValueOnce(okResponse([{ id: '1', message: '评论' }]));
+
+    await expect(CoolapkTauriAPI.getFeedReplies('456', 1, { listType: 'lastupdate_desc', fromFeedAuthor: 0 }))
+      .resolves.toEqual(okResponse([{ id: '1', message: '评论' }]));
+    expect(invoke).toHaveBeenNthCalledWith(1, 'get_feed_replies', {
+      feedId: '456',
+      page: 1,
+      firstItem: '',
+      lastItem: '',
+      listType: 'lastupdate_desc',
+      fromFeedAuthor: 0,
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'get_feed_replies', {
+      feedId: '456',
+      page: 1,
+      firstItem: '',
+      lastItem: '',
+      listType: 'lastupdate_desc',
+      fromFeedAuthor: 0,
+      captchaToken: 'NEC:captcha-:validated',
+      captchaField: '',
+    });
+  });
+
+  it('楼中楼评论触发验证码后同样重试并携带游标', async () => {
+    (window as any).initNECaptcha = vi.fn((config) => {
+      config.onVerify?.(null, { validate: 'validated' });
+    });
+    vi.mocked(invoke).mockRejectedValueOnce(JSON.stringify({
+      code: 403,
+      messageStatus: 'err_request_captcha_v2',
+      messageExtra: JSON.stringify({ captchaId: 'captcha-id', captchaField: '' }),
+    })).mockResolvedValueOnce(okResponse([{ id: '2', message: '回复' }]));
+
+    await CoolapkTauriAPI.getSubReplies('456', '99', 2, { lastItem: 'cursor' });
+    expect(invoke).toHaveBeenNthCalledWith(1, 'get_sub_replies', {
+      feedId: '456',
+      replyId: '99',
+      page: 2,
+      lastItem: 'cursor',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'get_sub_replies', {
+      feedId: '456',
+      replyId: '99',
+      page: 2,
+      lastItem: 'cursor',
+      captchaToken: 'NEC:captcha-:validated',
+      captchaField: '',
+    });
+  });
+
+  it('用户评论与相关应用请求携带游标且使用关键词查询', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(okResponse([]));
+    await CoolapkTauriAPI.getMyComments('123', 2, { firstItem: 'first', lastItem: 'last' });
+    expect(invoke).toHaveBeenLastCalledWith('get_user_feeds', {
+      uid: '123',
+      page: 2,
+      feedType: 'reply',
+      firstItem: 'first',
+      lastItem: 'last',
+    });
+
+    vi.mocked(invoke).mockResolvedValueOnce(okResponse([]));
+    await CoolapkTauriAPI.getApkRelatedApps('微信,腾讯', 2, { firstItem: '5242', lastItem: '31336' });
+    expect(invoke).toHaveBeenLastCalledWith('get_apk_related_apps', {
+      keyword: '微信,腾讯',
+      page: 2,
+      firstItem: '5242',
+      lastItem: '31336',
+    });
   });
 
   it('酷友圈活动列表调用 get_event_list', async () => {

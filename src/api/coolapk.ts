@@ -61,6 +61,13 @@ async function safeFetch(pythonEndpoint: string, tauriCmd: string, tauriArgs: an
 
 type NativeRequestOptions = { retry?: boolean; maxAttempts?: number; timeoutMs?: number; kind?: RequestKind };
 
+export interface FeedDetailRequestOptions {
+  rid?: string;
+  noticeId?: string;
+  fromApi?: string;
+  trace?: string;
+}
+
 const SAFE_DIAGNOSTIC_ARG_KEYS = new Set([
   'feedId', 'replyId', 'uid', 'page', 'firstItem', 'lastItem', 'listType', 'feedType',
   'productId', 'collectionId', 'albumId', 'eventId', 'dyhId', 'nodeId', 'nodeType',
@@ -90,6 +97,26 @@ async function invokeNative(tauriCmd: string, tauriArgs: any = {}, options: Nati
   } catch (error) {
     logDiagnostic('warn', 'api', 'request_failed', `${tauriCmd}${context ? ` ${context}` : ''} elapsed_ms=${Date.now() - started} reason=${summarizeDiagnosticError(error)}`);
     throw error;
+  }
+}
+
+/** 酷安 GET 接口触发网易易盾验证时，先完成验证码再按官方规则携带 validate 凭据重试一次。 */
+async function invokeNativeWithCaptcha(
+  tauriCmd: string,
+  tauriArgs: any = {},
+  options: NativeRequestOptions = {},
+) {
+  try {
+    return await invokeNative(tauriCmd, tauriArgs, options);
+  } catch (error) {
+    const captchaParams = extractCaptchaParamsFromError(error);
+    if (!captchaParams) throw error;
+    const captchaToken = await verifyWithCaptcha(captchaParams.captchaId);
+    return await invokeNative(tauriCmd, {
+      ...tauriArgs,
+      captchaToken,
+      captchaField: captchaParams.captchaField,
+    }, options);
   }
 }
 
@@ -241,8 +268,17 @@ export class CoolapkTauriAPI {
   }
 
   // 1.4.4 产品媒体库
-  static async getProductMediaList(productId: string, mediaType: string = 'image', isRecommend: number = 0, page: number = 1) {
-    return await invokeNative('get_product_media_list', { productId, mediaType, isRecommend, page });
+  static async getProductMediaList(
+    productId: string,
+    mediaType: string = 'image',
+    isRecommend: number = 0,
+    page: number = 1,
+    options: { firstItem?: string; lastItem?: string } = {},
+  ) {
+    const args: Record<string, unknown> = { productId, mediaType, isRecommend, page };
+    if (options.firstItem?.trim()) args.firstItem = options.firstItem.trim();
+    if (options.lastItem?.trim()) args.lastItem = options.lastItem.trim();
+    return await invokeNative('get_product_media_list', args);
   }
 
   // 1.4.5 产品心愿单/已购
@@ -489,7 +525,7 @@ export class CoolapkTauriAPI {
       fromFeedAuthor?: number;
     } = {},
   ) {
-    return await invokeNative('get_feed_replies', {
+    return await invokeNativeWithCaptcha('get_feed_replies', {
       feedId,
       page,
       firstItem: options.firstItem || '',
@@ -515,7 +551,7 @@ export class CoolapkTauriAPI {
     // APK 的楼中楼详情使用同一个 feed/replyList；父评论 ID 作为 id，
     // 原生命令固定使用 feedType=feed_reply，并按 lastItem 游标翻页。
     // 不走旧的 Python /feed/replies 路径，也不在失败时切换其他接口。
-    return await invokeNative('get_sub_replies', {
+    return await invokeNativeWithCaptcha('get_sub_replies', {
       feedId,
       replyId,
       page,
@@ -523,10 +559,23 @@ export class CoolapkTauriAPI {
     }, { retry: false, kind: 'comment' });
   }
 
-  static async getFeedDetail(feedId: string) {
+  static async getFeedDetail(feedId: string, options: FeedDetailRequestOptions = {}) {
     let primaryResponse: any = null;
     let primaryError: unknown;
-    const requestDetail = (postToken?: string, postTokenField?: string) => invokeNative('get_feed_detail', postToken ? { feedId, postToken, postTokenField } : { feedId }, { retry: true, kind: 'feed' });
+    const contextArgs: Record<string, unknown> = {};
+    const rid = options.rid?.trim();
+    const noticeId = options.noticeId?.trim();
+    const fromApi = options.fromApi?.trim();
+    const trace = options.trace?.trim();
+    if (rid) contextArgs.rid = rid;
+    if (noticeId) contextArgs.noticeId = noticeId;
+    if (fromApi) contextArgs.fromApi = fromApi;
+    if (trace) contextArgs.trace = trace;
+    const requestDetail = (postToken?: string, postTokenField = '') => invokeNative('get_feed_detail', {
+      feedId,
+      ...contextArgs,
+      ...(postToken ? { postToken, postTokenField } : {}),
+    }, { retry: true, kind: 'feed' });
 
     try {
       primaryResponse = await requestDetail();
@@ -565,9 +614,24 @@ export class CoolapkTauriAPI {
     throw primaryError instanceof Error ? primaryError : new Error(String(primaryError || '动态详情加载失败'));
   }
 
-  /** 后台索引和导出读取公开正文，不携带当前账号 Cookie。 */
+  /** 后台索引和导出读取公开正文，不携带当前账号 Cookie；游客接口被验证码拦截时复用网页 XHR 兜底。 */
   static async getPublicFeedDetail(feedId: string) {
-    return await invokeNative('get_public_feed_detail', { feedId }, { retry: true, kind: 'feed' });
+    try {
+      return await invokeNative('get_public_feed_detail', { feedId }, { retry: true, kind: 'feed' });
+    } catch (error) {
+      try {
+        const webResponse: any = await invokeNative('fetch_external_page', {
+          url: `https://www.coolapk.com/feed/${encodeURIComponent(feedId)}`,
+        }, { retry: true, kind: 'feed' });
+        const detail = parseWebFeedDetail(webResponse?.data?.html);
+        if (detail && getFeedDetailMessage(detail)) {
+          return { code: 200, data: detail };
+        }
+      } catch (fallbackError) {
+        console.warn('网页版公开动态详情兜底失败：', fallbackError);
+      }
+      throw error;
+    }
   }
 
   // APK fallback: POST /v6/player/getUrl with form field params=<provider payload>.
@@ -647,8 +711,16 @@ export class CoolapkTauriAPI {
     return await invokeNative('get_user_qr_image', { uid }, { retry: true, kind: 'default' });
   }
 
-  static async getUserFeeds(uid: string, page: number = 1, feedType: string = 'feed') {
-    return await invokeNative('get_user_feeds', { uid, page, feedType });
+  static async getUserFeeds(
+    uid: string,
+    page: number = 1,
+    feedType: string = 'feed',
+    options: { firstItem?: string; lastItem?: string } = {},
+  ) {
+    const args: Record<string, unknown> = { uid, page, feedType };
+    if (options.firstItem?.trim()) args.firstItem = options.firstItem.trim();
+    if (options.lastItem?.trim()) args.lastItem = options.lastItem.trim();
+    return await invokeNative('get_user_feeds', args);
   }
 
   static async getUserTabData(
@@ -1643,8 +1715,12 @@ export class CoolapkTauriAPI {
     return await invokeNative('get_user_like_list', { uid, page });
   }
 
-  static async getMyComments(uid: string, page: number = 1) {
-    return await this.getUserFeeds(uid, page, 'reply');
+  static async getMyComments(
+    uid: string,
+    page: number = 1,
+    options: { firstItem?: string; lastItem?: string } = {},
+  ) {
+    return await this.getUserFeeds(uid, page, 'reply', options);
   }
 
   // === 专辑/应用集 ===
@@ -1726,8 +1802,15 @@ export class CoolapkTauriAPI {
     return await invokeNative('get_apk_gift_list', { apkId, page })
   }
 
-  static async getApkRelatedApps(packageName: string, page: number = 1) {
-    return await invokeNative('get_apk_related_apps', { packageName, page })
+  static async getApkRelatedApps(
+    keyword: string,
+    page: number = 1,
+    options: { firstItem?: string; lastItem?: string } = {},
+  ) {
+    const args: Record<string, unknown> = { keyword, page };
+    if (options.firstItem?.trim()) args.firstItem = options.firstItem.trim();
+    if (options.lastItem?.trim()) args.lastItem = options.lastItem.trim();
+    return await invokeNative('get_apk_related_apps', args);
   }
 
   static async getDownloadVersionList(packageName: string) {

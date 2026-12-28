@@ -67,5 +67,7 @@ export function getEmojiUrl(name: string): string {
 export const renderCoolapkEmoji = (html: string) => html.replace(/\[([^\]\r\n]{1,20})\]/g, (match, name: string) => {
   const url = getEmojiUrl(name);
   if (!url) return match;
-  return `<img class="coolapk-emoji" src="${url}" alt="${match}" title="${name}">`;
+  // static.coolapk.com 的 EdgeOne 节点会拒绝带本地 Referer 的图片请求并返回 567 HTML，
+  // 使用 no-referrer 避免 WebView 携带 http://127.0.0.1 / tauri://localhost 来源。
+  return `<img class="coolapk-emoji" src="${url}" alt="${match}" title="${name}" referrerpolicy="no-referrer">`;
 });

@@ -43,6 +43,8 @@ const authStore = useAuthStore();
 const { embedded = false } = defineProps<{ embedded?: boolean }>();
 const items = ref<any[]>([]);
 const page = ref(1);
+const firstItem = ref('');
+const lastItem = ref('');
 const loading = ref(false);
 const loadingMore = ref(false);
 const noMore = ref(false);
@@ -52,6 +54,8 @@ async function load(refresh = false) {
   if (!authStore.user?.uid || loading.value || loadingMore.value) return;
   if (refresh) {
     page.value = 1;
+    firstItem.value = '';
+    lastItem.value = '';
     noMore.value = false;
     items.value = [];
     error.value = '';
@@ -61,10 +65,21 @@ async function load(refresh = false) {
     loadingMore.value = true;
   }
   try {
-    const res = await CoolapkTauriAPI.getMyComments(String(authStore.user.uid), page.value);
-    const incoming = Array.isArray(res?.data) ? res.data.map(normalizeComment) : [];
+    const cursor: { firstItem?: string; lastItem?: string } = {};
+    if (firstItem.value) cursor.firstItem = firstItem.value;
+    if (lastItem.value) cursor.lastItem = lastItem.value;
+    const res = Object.keys(cursor).length
+      ? await CoolapkTauriAPI.getMyComments(String(authStore.user.uid), page.value, cursor)
+      : await CoolapkTauriAPI.getMyComments(String(authStore.user.uid), page.value);
+    const rawItems = Array.isArray(res?.data) ? res.data : [];
+    const incoming = rawItems.map(normalizeComment);
     if (!incoming.length) noMore.value = true;
     else {
+      const cursorOf = (item: any) => String(item?.entityId ?? item?.id ?? '').trim();
+      const nextFirst = cursorOf(rawItems[0]);
+      const nextLast = cursorOf(rawItems[rawItems.length - 1]);
+      if (!firstItem.value && nextFirst) firstItem.value = nextFirst;
+      if (nextLast) lastItem.value = nextLast;
       const ids = new Set(items.value.map((item) => String(item.id || item.entityId)));
       items.value.push(...incoming.filter((item: any) => !ids.has(String(item.id || item.entityId))));
       page.value++;

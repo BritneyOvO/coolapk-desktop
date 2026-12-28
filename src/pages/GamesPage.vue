@@ -124,6 +124,7 @@ import AppImage from '../components/common/AppImage.vue';
 import AppButton from '../components/common/AppButton.vue';
 import LoadingState from '../components/common/LoadingState.vue';
 import EmptyState from '../components/common/EmptyState.vue';
+import { DEFAULT_AVATAR_DATA_URI } from '../utils/image';
 
 const router = useRouter();
 const activeCat = ref('hot');
@@ -165,7 +166,7 @@ function getIcon(game: any): string {
     game.apkRomIcon ||
     game.logo ||
     game.pic ||
-    'https://c2.coolapk.com/coolmarket/apk/default_avatar.png'
+    DEFAULT_AVATAR_DATA_URI
   );
 }
 
@@ -173,7 +174,7 @@ function getAvatar(item: any): string {
   return (
     item.userAvatar ||
     item.user_avatar ||
-    'https://c2.coolapk.com/coolmarket/apk/default_avatar.png'
+    DEFAULT_AVATAR_DATA_URI
   );
 }
 

@@ -452,6 +452,7 @@ function createEmojiImg(name: string, _filename?: string): HTMLImageElement {
   const img = document.createElement('img');
   img.className = 'coolapk-emoji';
   img.src = getEmojiUrl(name) || `${EMOJI_BASE}coolapk_emotion_1_hahaha.png`;
+  img.referrerPolicy = 'no-referrer';
   img.alt = `[${name}]`;
   img.title = name;
   img.setAttribute('data-emoji', `[${name}]`);

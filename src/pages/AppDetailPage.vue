@@ -506,6 +506,7 @@ import EmptyState from '../components/common/EmptyState.vue';
 import ErrorState from '../components/common/ErrorState.vue';
 import { renderCoolapkRichText } from '../utils/richText';
 import { handleAnchorClick } from '../utils/anchorClick';
+import { DEFAULT_AVATAR_DATA_URI } from '../utils/image';
 import { getErrorMessage } from '../utils/errors';
 import { showToast } from '../utils/toast';
 import type { RelatedApp, RelatedAlbum } from '../types/appDetail';
@@ -585,9 +586,12 @@ const giftsError = ref('');
 
 const relatedAppsList = ref<RelatedApp[]>([]);
 const relatedAppsPage = ref(1);
+const relatedAppsFirstItem = ref('');
+const relatedAppsLastItem = ref('');
 const relatedAppsLoading = ref(false);
 const relatedAppsNoMore = ref(false);
 const relatedAppsError = ref('');
+const relatedAppKeywords = computed(() => String(appInfo.value?.keywords || appInfo.value?.keyword || '').trim());
 
 const relatedAlbumsList = ref<RelatedAlbum[]>([]);
 const relatedAlbumsPage = ref(1);
@@ -697,6 +701,9 @@ async function fetchAppDetail() {
       appInfo.value = data;
       if (recommendList.value.length === 0 && !recommendLoading.value) {
         loadRecommendations();
+      }
+      if (activeDetailTab.value === 'relatedApps' && relatedAppsList.value.length === 0) {
+        void loadRelatedApps(true);
       }
     }
   } catch (err) {
@@ -894,21 +901,44 @@ async function loadRelatedApps(reset: boolean = false) {
 
   if (reset) {
     relatedAppsPage.value = 1;
+    relatedAppsFirstItem.value = '';
+    relatedAppsLastItem.value = '';
     relatedAppsNoMore.value = false;
     relatedAppsList.value = [];
     relatedAppsError.value = '';
   }
 
+  const keyword = relatedAppKeywords.value;
+  if (!keyword) {
+    relatedAppsNoMore.value = true;
+    return;
+  }
+
   relatedAppsLoading.value = true;
 
   try {
-    const res = await CoolapkTauriAPI.getApkRelatedApps(packageName.value, relatedAppsPage.value);
+    const cursor: { firstItem?: string; lastItem?: string } = {};
+    if (relatedAppsFirstItem.value) cursor.firstItem = relatedAppsFirstItem.value;
+    if (relatedAppsLastItem.value) cursor.lastItem = relatedAppsLastItem.value;
+    const res = Object.keys(cursor).length
+      ? await CoolapkTauriAPI.getApkRelatedApps(keyword, relatedAppsPage.value, cursor)
+      : await CoolapkTauriAPI.getApkRelatedApps(keyword, relatedAppsPage.value);
     const data = res?.data || [];
     const items = Array.isArray(data) ? data : [];
 
     if (items.length === 0) {
       relatedAppsNoMore.value = true;
     } else {
+      const cursorOf = (app: any) => {
+        for (const value of [app?.apkId, app?.aid, app?.id, app?.entityId]) {
+          if (value !== undefined && value !== null && String(value).trim()) return String(value).trim();
+        }
+        return '';
+      };
+      const nextFirst = cursorOf(items[0]);
+      const nextLast = cursorOf(items[items.length - 1]);
+      if (!relatedAppsFirstItem.value && nextFirst) relatedAppsFirstItem.value = nextFirst;
+      if (nextLast) relatedAppsLastItem.value = nextLast;
       if (reset) {
         relatedAppsList.value = items;
       } else {
@@ -1145,7 +1175,7 @@ function versionLog(ver: any): string {
 }
 
 function recommendIcon(app: any): string {
-  return app?.logo || app?.apkRomIcon || app?.icon || app?.pic || 'https://c2.coolapk.com/coolmarket/apk/default_avatar.png';
+  return app?.logo || app?.apkRomIcon || app?.icon || app?.pic || DEFAULT_AVATAR_DATA_URI;
 }
 
 function recommendName(app: any): string {

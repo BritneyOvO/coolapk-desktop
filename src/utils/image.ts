@@ -2,6 +2,9 @@ import { useSettingsStore } from '../stores/settings';
 
 export type ImageQualityMode = 'standard' | 'hd' | 'raw';
 
+/** 应用/用户头像缺省占位图，避免访问已失效的酷安旧版 CDN 默认头像地址。 */
+export const DEFAULT_AVATAR_DATA_URI = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="%23b0b0b0"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z"/></svg>';
+
 /** 判断图片地址是否指向可直接播放的 GIF 动图。 */
 export function isAnimatedImageUrl(url: string): boolean {
   if (!url || typeof url !== 'string') return false;

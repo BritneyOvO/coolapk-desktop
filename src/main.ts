@@ -15,6 +15,7 @@ import { setupAccountDeviceSync } from './utils/accountDeviceSync';
 import { setupGlobalAlertProxy } from './utils/toast';
 import { normalizeCoolapkDeepLink } from './utils/coolapkRoute';
 import { installDiagnosticLogging, logDiagnostic, logDiagnosticLimited, summarizeDiagnosticError } from './utils/diagnosticLogger';
+import { installCoolapkEmojiLoader } from './utils/coolapkEmojiLoader';
 import { isResizeObserverWarning } from './utils/windowError';
 
 // 启动全局原生 alert 代理拦截，统一呈现顶部高质感 Toast
@@ -22,6 +23,7 @@ import { isResizeObserverWarning } from './utils/windowError';
 if (/android/i.test(navigator.userAgent)) document.documentElement.dataset.iconRenderer = 'svg';
 setupGlobalAlertProxy();
 installDiagnosticLogging();
+installCoolapkEmojiLoader();
 
 const app = createApp(App);
 const pinia = createPinia();

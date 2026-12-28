@@ -73,7 +73,7 @@ describe('官方详情评论加载', () => {
       props: { feedId: '42' },
       global: { stubs: { FeedCard: { props: ['autoOpenComments'], template: '<div class="comments" :data-open="autoOpenComments" />' }, QuestionAnswerCard: true, LoadingState: true, ErrorState: true, EmptyState: true } },
     });
-    expect(mocks.detail).toHaveBeenCalledWith('42');
+    expect(mocks.detail).toHaveBeenCalledWith('42', { rid: '123' });
     expect(wrapper.find('.comments').attributes('data-open')).toBe('true');
     finish({ data: { id: '42', uid: '1', username: '作者', message: '完整正文' } });
     await flushPromises();

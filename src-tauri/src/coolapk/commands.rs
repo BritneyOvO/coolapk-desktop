@@ -305,10 +305,19 @@ pub async fn get_product_media_list(
     media_type: String,
     is_recommend: i32,
     page: u32,
+    first_item: Option<String>,
+    last_item: Option<String>,
 ) -> Result<Value, String> {
     state
         .client
-        .get_product_media_list(&product_id, &media_type, is_recommend, page)
+        .get_product_media_list(
+            &product_id,
+            &media_type,
+            is_recommend,
+            page,
+            first_item.as_deref().unwrap_or(""),
+            last_item.as_deref().unwrap_or(""),
+        )
         .await
 }
 
@@ -1046,8 +1055,28 @@ pub async fn get_home_tab_config(
 }
 
 #[tauri::command]
-pub async fn get_feed_detail(state: State<'_, AppState>, feed_id: String, post_token: Option<String>, post_token_field: Option<String>) -> Result<Value, String> {
-    state.client.get_feed_detail(&feed_id, post_token.as_deref(), post_token_field.as_deref()).await
+pub async fn get_feed_detail(
+    state: State<'_, AppState>,
+    feed_id: String,
+    post_token: Option<String>,
+    post_token_field: Option<String>,
+    rid: Option<String>,
+    notice_id: Option<String>,
+    from_api: Option<String>,
+    trace: Option<String>,
+) -> Result<Value, String> {
+    state
+        .client
+        .get_feed_detail(
+            &feed_id,
+            post_token.as_deref(),
+            post_token_field.as_deref(),
+            rid.as_deref(),
+            notice_id.as_deref(),
+            from_api.as_deref(),
+            trace.as_deref(),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -1115,16 +1144,20 @@ pub async fn get_feed_replies(
     last_item: Option<String>,
     list_type: Option<String>,
     from_feed_author: Option<u32>,
+    captcha_token: Option<String>,
+    captcha_field: Option<String>,
 ) -> Result<Value, String> {
     state
         .client
-        .get_feed_replies_paged(
+        .get_feed_replies_paged_with_captcha(
             &feed_id,
             page,
             first_item.as_deref().unwrap_or(""),
             last_item.as_deref().unwrap_or(""),
             list_type.as_deref().unwrap_or("lastupdate_desc"),
             from_feed_author.unwrap_or(0),
+            captcha_token.as_deref(),
+            captcha_field.as_deref(),
         )
         .await
 }
@@ -1136,14 +1169,18 @@ pub async fn get_sub_replies(
     reply_id: String,
     page: u32,
     last_item: Option<String>,
+    captcha_token: Option<String>,
+    captcha_field: Option<String>,
 ) -> Result<Value, String> {
     state
         .client
-        .get_sub_replies_paged(
+        .get_sub_replies_paged_with_captcha(
             &feed_id,
             &reply_id,
             page,
             last_item.as_deref().unwrap_or(""),
+            captcha_token.as_deref(),
+            captcha_field.as_deref(),
         )
         .await
 }
@@ -1319,8 +1356,19 @@ pub async fn get_user_feeds(
     uid: String,
     page: u32,
     feed_type: String,
+    first_item: Option<String>,
+    last_item: Option<String>,
 ) -> Result<Value, String> {
-    state.client.get_user_feeds(&uid, page, &feed_type).await
+    state
+        .client
+        .get_user_feeds(
+            &uid,
+            page,
+            &feed_type,
+            first_item.as_deref().unwrap_or(""),
+            last_item.as_deref().unwrap_or(""),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -4970,12 +5018,19 @@ pub async fn get_apk_recommend_list(
 #[tauri::command]
 pub async fn get_apk_related_apps(
     state: State<'_, AppState>,
-    package_name: String,
+    keyword: String,
     page: u32,
+    first_item: Option<String>,
+    last_item: Option<String>,
 ) -> Result<Value, String> {
     state
         .client
-        .get_apk_related_apps(&package_name, page)
+        .get_apk_related_apps(
+            &keyword,
+            page,
+            first_item.as_deref().unwrap_or(""),
+            last_item.as_deref().unwrap_or(""),
+        )
         .await
 }
 

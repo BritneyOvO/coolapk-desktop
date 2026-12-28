@@ -169,6 +169,58 @@ fn test_ddid_is_not_sent_when_disabled() {
 }
 
 #[test]
+fn test_captcha_validate_cookie_matches_official_cookie_interceptor() {
+    let client = CoolapkClient::new();
+    *client.user_cookie.write().unwrap() = Some("SESSID=session; uid=123".to_string());
+
+    assert_eq!(
+        client
+            .prepare_captcha_credential(Some("NEC:12345678:abc"), Some(""))
+            .unwrap(),
+        None
+    );
+    let header = client.cookie_header_for_path("/v6/feed/replyList").unwrap().unwrap();
+    assert_eq!(
+        header.to_str().unwrap(),
+        "SESSID=session; uid=123; validate=NEC%3A12345678%3Aabc"
+    );
+    // 公开游客请求不携带账号 Cookie，但会同步会话级 validate Cookie。
+    let guest_header = client.captcha_only_cookie_header().unwrap().unwrap();
+    assert_eq!(guest_header.to_str().unwrap(), "validate=NEC%3A12345678%3Aabc");
+}
+
+#[test]
+fn test_captcha_non_blank_field_is_returned_for_post_form() {
+    let client = CoolapkClient::new();
+    let credential = client
+        .prepare_captcha_credential(Some("NEC:12345678:abc"), Some("_v2_post_token"))
+        .unwrap();
+    assert_eq!(
+        credential,
+        Some((
+            "_v2_post_token".to_string(),
+            "NEC:12345678:abc".to_string()
+        ))
+    );
+    assert!(client.cookie_header_for_path("/v6/feed/detail").unwrap().is_none());
+    assert!(client.prepare_captcha_credential(Some("bad\r\ntoken"), Some("")).is_err());
+}
+
+#[test]
+fn test_wrap_api_data_preserves_captcha_response_for_retry() {
+    let raw = json!({
+        "code": 403,
+        "message": "当前访问需要验证码",
+        "messageStatus": "err_request_captcha_v2",
+        "messageExtra": "{\"captchaId\":\"captcha-id\",\"captchaField\":\"\"}"
+    });
+    let error = wrap_api_data(raw.clone()).expect_err("验证码响应必须作为错误抛出");
+    let parsed: Value = serde_json::from_str(&error).unwrap();
+    assert_eq!(parsed["messageStatus"], "err_request_captcha_v2");
+    assert_eq!(parsed["messageExtra"], raw["messageExtra"]);
+}
+
+#[test]
 fn test_user_plugin_cookie_uses_configured_did_without_confusing_ddid() {
     let cookie = "uid=123; token=account-token; DID=old-device; ddid=old-session";
     let configured = user_plugin_cookie(cookie, Some("DU-CONFIGURED-DEVICE"), None);
