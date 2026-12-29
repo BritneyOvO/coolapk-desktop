@@ -185,6 +185,7 @@ import {
   isNewerVersion,
   isVersionAllowedInChannel,
   normalizeVersion,
+  UPDATE_RELEASES_PAGE_URL,
   shouldReplaceDownloadedUpdate,
   versionFromAssetName,
   type UpdateInfo,
@@ -367,7 +368,7 @@ async function checkForUpdate(manual = false) {
     updateInfo.value = {
       hasNew: false,
       releaseNotes: '检查更新失败，请检查网络连接后重试。',
-      downloadUrl: 'https://github.com/daimiaopeng/coolapk-desktop/releases',
+      downloadUrl: UPDATE_RELEASES_PAGE_URL,
     };
   }
 }
@@ -528,7 +529,7 @@ function openUpdate() {
 }
 
 function openReleasePage() {
-  const url = updateInfo.value?.downloadUrl || 'https://github.com/daimiaopeng/coolapk-desktop/releases';
+  const url = updateInfo.value?.downloadUrl || UPDATE_RELEASES_PAGE_URL;
   void CoolapkTauriAPI.openUrl(url, 'system');
 }
 

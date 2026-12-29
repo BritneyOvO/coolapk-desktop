@@ -3,7 +3,21 @@ import type { UpdateChannel } from '../types/settings';
 import { getPlatformInfo, type PlatformInfo } from './platform';
 
 export { APP_VERSION };
-const RELEASES_URL = 'https://api.github.com/repos/daimiaopeng/coolapk-desktop/releases';
+
+const DEFAULT_UPDATE_WEB_URL = 'https://github.com/daimiaopeng/coolapk-desktop';
+
+function resolveUpdateWebUrl(): string {
+  const raw = import.meta.env.VITE_UPDATE_REPO_URL;
+  if (typeof raw !== 'string') return DEFAULT_UPDATE_WEB_URL;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  return /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9_.-]+$/.test(trimmed)
+    ? trimmed
+    : DEFAULT_UPDATE_WEB_URL;
+}
+
+export const UPDATE_WEB_URL = resolveUpdateWebUrl();
+export const UPDATE_RELEASES_PAGE_URL = `${UPDATE_WEB_URL}/releases`;
+const RELEASES_URL = `${UPDATE_WEB_URL.replace('https://github.com/', 'https://api.github.com/repos/')}/releases`;
 
 export type UpdateInfo = {
   hasNew: boolean;
@@ -309,7 +323,7 @@ export async function checkLatestRelease(
     latestVersion: tagName || '最新发布',
     releaseNotes,
     publishedAt,
-    downloadUrl: notesRelease?.html_url || 'https://github.com/daimiaopeng/coolapk-desktop/releases',
+    downloadUrl: notesRelease?.html_url || UPDATE_RELEASES_PAGE_URL,
     installerUrl,
     installerName: selectedAsset?.name,
     packageType,

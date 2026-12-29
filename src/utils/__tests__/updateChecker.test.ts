@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { APP_VERSION } from '../../constants/version';
 import {
   isNewerVersion,
@@ -283,6 +283,34 @@ describe('updateChecker', () => {
         .toBe('x64-url');
       expect(selectPortableAsset(assets, { os: 'windows', arch: 'aarch64' })?.browser_download_url)
         .toBe('arm64-url');
+    });
+  });
+
+  describe('编译时注入的更新仓库地址', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('默认指向官方仓库的 Release 与 API', async () => {
+      vi.stubEnv('VITE_UPDATE_REPO_URL', '');
+      vi.resetModules();
+      const mod = await import('../updateChecker');
+      expect(mod.UPDATE_RELEASES_PAGE_URL).toBe('https://github.com/daimiaopeng/coolapk-desktop/releases');
+    });
+
+    it('使用 VITE_UPDATE_REPO_URL 请求对应仓库的 Release 和回退下载页', async () => {
+      vi.stubEnv('VITE_UPDATE_REPO_URL', 'https://github.com/BritneyOvO/coolapk-desktop');
+      vi.resetModules();
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => ({ tag_name: 'v9.9.9', assets: [] }),
+      } as Response);
+      const mod = await import('../updateChecker');
+
+      const info = await mod.checkLatestRelease('stable', { os: 'windows', arch: 'x86_64' });
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.github.com/repos/BritneyOvO/coolapk-desktop/releases/latest');
+      expect(mod.UPDATE_RELEASES_PAGE_URL).toBe('https://github.com/BritneyOvO/coolapk-desktop/releases');
+      expect(info.downloadUrl).toBe('https://github.com/BritneyOvO/coolapk-desktop/releases');
     });
   });
 });

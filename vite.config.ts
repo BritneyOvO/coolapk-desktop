@@ -1,9 +1,15 @@
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { androidIconSvgPlugin } from './scripts/icon-svg-plugin';
+import { resolveUpdateRepo } from './scripts/git-update-repo';
+
+const updateRepo = resolveUpdateRepo();
 
 export default defineConfig({
   plugins: [vue(), androidIconSvgPlugin()],
+  define: {
+    'import.meta.env.VITE_UPDATE_REPO_URL': JSON.stringify(updateRepo.webUrl),
+  },
   clearScreen: false,
   server: {
     host: process.env.TAURI_DEV_HOST || '127.0.0.1',
